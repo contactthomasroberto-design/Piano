@@ -27,7 +27,7 @@ export function FreePlay() {
   const keysRef = useRef<{ keys: Map<number, KeyRect>; kbY: number } | null>(null);
 
   useEffect(() => onKeyboardOctave(setKbBase), []);
-  useEffect(() => micInput.onFrame((f) => setMicLive(f.detected)), []);
+  useEffect(() => micInput.onAnalysis((a) => setMicLive(a.active)), []);
   useEffect(
     () =>
       inputBus.subscribe((e) => {

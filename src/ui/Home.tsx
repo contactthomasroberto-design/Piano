@@ -94,7 +94,7 @@ export function Home() {
         <a className="tile" href="#/settings">
           <div className="ico">⚙️</div>
           <b>Réglages</b>
-          <div className="muted">Clavier MIDI, micro, calibrage, affichage.</div>
+          <div className="muted">Clavier MIDI, micro, latence, affichage.</div>
         </a>
       </div>
     </div>

@@ -119,34 +119,21 @@ export function MicStage({ onDone, onBack }: { onDone?: () => void; onBack?: () 
   const mic = useMic();
   const s = useSettings();
   const last = useLastNotes();
-  const [level, setLevel] = useState(0);
-  const [live, setLive] = useState<number[]>([]);
-  const [calib, setCalib] = useState<'idle' | 'running' | 'done'>('idle');
-  useEffect(() => {
-    let raf = 0;
-    const off = micInput.onFrame((f) => setLive(f.detected));
-    const loop = () => {
-      setLevel(micInput.level);
-      raf = requestAnimationFrame(loop);
-    };
-    raf = requestAnimationFrame(loop);
-    return () => {
-      cancelAnimationFrame(raf);
-      off();
-    };
-  }, []);
+  const [an, setAn] = useState(micInput.analysis);
+  useEffect(() => micInput.onAnalysis(setAn), []);
   const start = async () => {
     micInput.setSensitivity(s.micSensitivity);
     await micInput.start(s.micDevice);
   };
-  const runCalib = async () => {
-    setCalib('running');
-    await micInput.calibrate();
-    setCalib('done');
-  };
+  const tuneText =
+    an.confidence < 0.3
+      ? 'joue quelques notes pour l’estimer'
+      : Math.abs(an.tuning) < 8
+        ? 'juste (la 440)'
+        : `${an.tuning > 0 ? '+' : '−'}${Math.abs(Math.round(an.tuning))} cents${Math.abs(an.tuning) > 25 ? ' — piano à faire accorder, l’app compense' : ''}`;
   return (
     <>
-      <h2>Piano acoustique</h2>
+      {(onBack || onDone) && <h2>Piano acoustique</h2>}
       {mic === 'unsupported' && <p>Ce navigateur ne permet pas d’utiliser le micro.</p>}
       {mic === 'denied' && <p>L’accès au micro a été refusé. Autorise-le dans les réglages du navigateur puis réessaie.</p>}
       {mic === 'error' && <p>Impossible d’ouvrir le micro. Vérifie qu’aucune autre application ne l’utilise.</p>}
@@ -160,31 +147,27 @@ export function MicStage({ onDone, onBack }: { onDone?: () => void; onBack?: () 
       {mic === 'on' && (
         <>
           <div className="row" style={{ marginBottom: 8 }}>
-            <span className="muted" style={{ width: 70 }}>Niveau</span>
+            <span className="muted" style={{ width: 90 }}>Niveau</span>
             <div className="meter" style={{ flex: 1 }}>
-              <div style={{ width: `${Math.min(100, level * 900)}%` }} />
+              <div style={{ width: `${Math.min(100, Math.sqrt(an.level) * 400)}%` }} />
             </div>
           </div>
-          <div className="row" style={{ marginBottom: 14 }}>
-            <span className="muted" style={{ width: 70 }}>Sensibilité</span>
+          <div className="row" style={{ marginBottom: 8 }}>
+            <span className="muted" style={{ width: 90 }}>Sensibilité</span>
             <input
               type="range" min={0.1} max={1} step={0.05} value={s.micSensitivity} style={{ flex: 1 }}
               onChange={(e) => { const v = +e.target.value; settingsStore.set({ micSensitivity: v }); micInput.setSensitivity(v); }}
             />
           </div>
-          <p style={{ marginBottom: 6 }}>
-            <b>1.</b> Calibrage : reste silencieux 2 secondes.{' '}
-            <button className="btn small" disabled={calib === 'running'} onClick={runCalib}>
-              {calib === 'running' ? 'Écoute du silence…' : calib === 'done' ? 'Recalibrer ✓' : 'Calibrer'}
-            </button>
-          </p>
-          <p style={{ marginBottom: 4 }}>
-            <b>2.</b> Joue quelques notes, puis un accord :
-          </p>
-          <div className="muted" style={{ fontSize: 13 }}>Entendu maintenant : {live.map((m) => noteName(m, s.naming, false, true)).join(' + ') || '—'}</div>
+          <div className="row" style={{ marginBottom: 14, fontSize: 14 }}>
+            <span className="muted" style={{ width: 90 }}>Accord</span>
+            <span>{tuneText}</span>
+          </div>
+          <p style={{ marginBottom: 4 }}>Joue quelques notes, puis un accord :</p>
+          <div className="muted" style={{ fontSize: 13 }}>En train de sonner : {an.active.map((m) => noteName(m, s.naming, false, true)).join(' + ') || '—'}</div>
           <div className="notes-big">{last.map((m) => noteName(m, s.naming, false, true)).join(' ')}</div>
           <p className="muted" style={{ fontSize: 13 }}>
-            Des notes apparaissent alors que tu ne joues pas ? Baisse la sensibilité ou recalibre. Des notes manquent ? Monte-la, ou rapproche l’appareil.
+            Des notes apparaissent alors que tu ne joues pas ? Baisse la sensibilité. Des notes manquent ? Monte-la, ou rapproche l’appareil du piano.
           </p>
         </>
       )}

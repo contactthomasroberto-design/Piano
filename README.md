@@ -19,24 +19,30 @@ Elle fonctionne avec :
 - **Bibliothèque** : 14 morceaux du domaine public (Beethoven, Bach, Mozart, Grieg, Pachelbel, traditionnels) et 18 exercices.
 - **Import de fichiers MIDI** (.mid) : séparation automatique main droite / main gauche.
 - **Jeu libre** : notes et accords reconnus en direct (Do, Lam/Do, Sol7…), affichés sur la portée.
-- **Réglages** : choix du clavier MIDI, choix du micro, sensibilité, calibrage du bruit ambiant, test de latence, objectif quotidien.
+- **Réglages** : choix du clavier MIDI, choix du micro, sensibilité, accord du piano détecté, test de latence, objectif quotidien.
 - Progression enregistrée localement : étoiles, meilleurs scores, temps de pratique, série de jours.
 - Son de piano échantillonné (Salamander Grand Piano), installable comme application (PWA).
 
-## Détection au micro
+## Reconnaissance des notes au micro
 
-`src/input/pitchDetector.ts` :
+Le micro passe par un AudioWorklet, et toute l'analyse tourne dans un Worker (`src/input/noteNet.ts`, `src/input/transcriber.ts`) :
 
-1. spectre sur fenêtre longue (~170 ms, zéro-paddée) pour séparer les demi-tons graves ;
-2. blanchiment spectral ;
-3. saillance harmonique de chaque note (avec l’inharmonicité des cordes de piano) ;
-4. estimation itérative avec soustraction des harmoniques et critère de lissage spectral (les octaves jouées ensemble restent détectées) ;
-5. bonus pour les notes attendues par l’exercice ;
-6. détecteur d’attaques pour dater précisément chaque note et compter les notes répétées.
+1. un détecteur d'attaques très sensible (flux spectral) propose des instants où une note a pu être frappée ;
+2. pour chaque attaque, l'app compare le spectre juste avant et juste après, en deux résolutions, sur une échelle de 3 cases par demi-ton recalée sur l'accord réel du piano (estimé en continu, un piano désaccordé est compensé) ;
+3. un petit réseau convolutif (20 000 paramètres, 108 Ko) décide quelles notes viennent d'être jouées. Il a été entraîné sur environ 6 heures de musique générée à partir d'échantillons de 14 pianos et couches de vélocité, avec réverbération, bruit de pièce, micro de téléphone, désaccord et clics parasites ;
+4. les notes attendues par l'exercice ont un seuil plus bas ; au micro, une « fausse note » à l'octave ou à la douzième d'une note juste n'est pas comptée comme une erreur.
 
-Tests : `npx vitest run` (signaux de piano synthétiques : notes isolées de do2 à sol6, accords, octaves, notes répétées, doubles croches, bruit, fausses notes).
+Mesure de bout en bout (`npx tsx bench/run.ts`) sur deux pianos absents de l'entraînement, 23 scénarios (morceaux de la bibliothèque, accords de 2 à 5 sons, doubles croches, notes répétées, pédale, téléphone + bruit, jeu doux, piano désaccordé de −35 et +25 cents), soit 3 306 notes :
 
-Conseils : poser l’appareil près du piano, pièce calme, lancer le calibrage une fois. Sur un vrai piano, régler la sensibilité selon la pièce.
+| | précision | rappel | F1 |
+|---|---|---|---|
+| ancien détecteur (sur FluidR3, même banc) | 39 % | 75 % | 52 % |
+| nouveau, jeu libre | 94,7 % | 98,1 % | 96,4 % |
+| nouveau, l'app connaît les notes attendues | 96,0 % | 98,9 % | 97,4 % |
+
+Ces chiffres viennent d'une version du réseau entraînée sans ces deux pianos ; le réseau livré a ensuite été réentraîné en les ajoutant. L'heure d'attaque est estimée à 3 ms près (médiane). Une note est reconnue environ 0,2 s après avoir été jouée. Les notes extrêmes (sous do2, au-dessus de do7) restent les moins fiables.
+
+Le banc d'essai et les scripts d'entraînement sont dans `bench/` (voir `bench/nn/README.md`).
 
 ## Développement
 

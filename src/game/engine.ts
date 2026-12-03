@@ -241,6 +241,19 @@ export class Engine {
     if (this.opts.micMode) micInput.setExpected(this.expectedNow());
   }
 
+  /** au micro, une « fausse note » à l'octave / à la douzième d'une note attendue ou qui sonne est
+   * presque toujours un harmonique mal interprété : on ne la compte pas comme une erreur */
+  private likelyHarmonic(midi: number): boolean {
+    const near = new Set<number>(this.expectedNow());
+    for (const [m] of this.keyJudge) near.add(m);
+    for (const m of this.autoHeld.keys()) near.add(m);
+    for (const n of near) {
+      const d = midi - n;
+      if (d === 12 || d === 19 || d === 24 || d === -12) return true;
+    }
+    return false;
+  }
+
   private eventBeat(e: NoteEvent, now: number) {
     if (!this.playing || this.waiting) return this.beat;
     const t = e.time - (this.opts.latencyMs ?? 0);
@@ -284,8 +297,8 @@ export class Engine {
       this.keyJudge.set(e.midi, 'ok');
       this.fx.push({ midi: e.midi, at: now, kind: perfect ? 'perfect' : 'good' });
     } else {
-      // note jouée par l'accompagnement et captée par le micro : on l'ignore
-      if (this.opts.micMode && this.autoHeld.has(e.midi)) return;
+      // micro : note jouée par l'accompagnement, ou probable harmonique d'une note juste → on l'ignore
+      if (this.opts.micMode && (this.autoHeld.has(e.midi) || this.likelyHarmonic(e.midi))) return;
       this.stats.wrong++;
       this.stats.combo = 0;
       this.keyJudge.set(e.midi, 'wrong');
@@ -304,7 +317,7 @@ export class Engine {
       this.fx.push({ midi: e.midi, at: performance.now(), kind: 'perfect' });
       if ([...g.midis].every((m) => this.pressedSinceArm.has(m))) this.completeGroup();
     } else {
-      if (this.opts.micMode && this.autoHeld.has(e.midi)) return;
+      if (this.opts.micMode && (this.autoHeld.has(e.midi) || this.likelyHarmonic(e.midi))) return;
       // note de l'accord suivant jouée un peu tôt : tolérée
       const next = this.groups[this.gi + 1];
       if (next && next.midis.has(e.midi) && next.time - g.time <= 0.5) return;
