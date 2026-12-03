@@ -1,0 +1,10 @@
+{
+  "name": "Piano — apprends à jouer",
+  "short_name": "Piano",
+  "start_url": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0e1120",
+  "theme_color": "#0e1120",
+  "icons": [{ "src": "favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }]
+}
