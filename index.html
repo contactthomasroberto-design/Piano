@@ -11,7 +11,13 @@
     <title>Piano — apprends à jouer</title>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root"><p id="boot" style="font-family:system-ui,sans-serif;color:#9aa3c3;text-align:center;margin-top:40vh">Chargement…</p></div>
+    <script>
+      window.addEventListener('error', function (e) {
+        var b = document.getElementById('boot');
+        if (b) b.textContent = 'Erreur au chargement : ' + (e.message || e.filename || 'script introuvable') + ' — recharge la page (Ctrl+Maj+R).';
+      }, true);
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
