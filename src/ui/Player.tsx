@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { piano } from '../audio/piano';
 import { Engine, type PlayMode, type Result } from '../game/engine';
 import { inputBus } from '../input/bus';
+import { micInput } from '../input/mic';
+import { captureDiagnostic, shareOrDownload } from '../input/diagnostic';
 import { ALL_LESSONS } from '../music/course';
 import { getSong } from '../music/library';
 import { noteName } from '../music/theory';
@@ -41,7 +43,8 @@ function PlayerInner({ song, query }: { song: Song; query: URLSearchParams }) {
   const [mode, setMode] = useState<PlayMode>((query.get('mode') as PlayMode) || 'wait');
   const [tempo, setTempo] = useState(+(query.get('tempo') ?? 100) || 100);
   const [loop, setLoop] = useState(false);
-  const [accomp, setAccomp] = useState(true);
+  // au micro, l'accompagnement joué par le haut-parleur serait capté comme des notes : coupé par défaut
+  const [accomp, setAccomp] = useState(() => micInput.status !== 'on');
   const [section, setSection] = useState<[number, number] | null>(null); // mesures
   const [started, setStarted] = useState(false);
   const [result, setResult] = useState<Result | null>(null);
@@ -140,6 +143,25 @@ function PlayerInner({ song, query }: { song: Song; query: URLSearchParams }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const keysRef = useRef<{ keys: Map<number, KeyRect>; kbY: number } | null>(null);
   const optsRef = useRef({ settings, range });
+  /** (temps, position) pour le diagnostic micro */
+  const timeline = useRef<[number, number][]>([]);
+  const [diagMsg, setDiagMsg] = useState('');
+  const sendDiag = async () => {
+    setDiagMsg('…');
+    const file = await captureDiagnostic(30, {
+      kind: 'player',
+      song: song.id,
+      hands,
+      mode,
+      tempo,
+      bpm: song.bpm,
+      timeline: timeline.current.slice(),
+      expected: engine.expectedNow(),
+    });
+    if (!file) return setDiagMsg('micro inactif');
+    setDiagMsg('');
+    await shareOrDownload(file);
+  };
   optsRef.current = { settings, range };
   useEffect(() => {
     const cv = canvasRef.current!;
@@ -166,6 +188,10 @@ function PlayerInner({ song, query }: { song: Song; query: URLSearchParams }) {
         view: s.view,
       }, now);
       keysRef.current = out;
+      if (e.playing && now - (timeline.current[timeline.current.length - 1]?.[0] ?? 0) > 100) {
+        timeline.current.push([Math.round(now), Math.round(e.beat * 1000) / 1000]);
+        if (timeline.current.length > 600) timeline.current.shift();
+      }
       if (e.playing && now - lastHud > 120) {
         lastHud = now;
         setHud((x) => x + 1);
@@ -321,6 +347,11 @@ function PlayerInner({ song, query }: { song: Song; query: URLSearchParams }) {
             <label className="row" style={{ fontSize: 14 }}>
               <input type="checkbox" className="toggle" checked={loop} onChange={(e) => setLoop(e.target.checked)} /> Boucle
             </label>
+          )}
+          {mic === 'on' && (
+            <button className="btn small ghost" onClick={sendDiag} title="Envoie les 30 dernières secondes entendues par le micro">
+              🎤 Diagnostic micro (30 s) {diagMsg}
+            </button>
           )}
         </div>
       )}

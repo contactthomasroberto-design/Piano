@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react';
 import { piano } from '../audio/piano';
 import { inputBus } from '../input/bus';
 import { midiManager } from '../input/midi';
-import { micInput } from '../input/mic';
+import { isIOS, micInput } from '../input/mic';
+import { captureDiagnostic, shareOrDownload } from '../input/diagnostic';
 import { noteName } from '../music/theory';
 import { settingsStore, useSettings } from '../store/store';
 import { Modal, useMic, useMidi } from './common';
@@ -121,6 +122,25 @@ export function MicStage({ onDone, onBack }: { onDone?: () => void; onBack?: () 
   const last = useLastNotes();
   const [an, setAn] = useState(micInput.analysis);
   useEffect(() => micInput.onAnalysis(setAn), []);
+  const [rec, setRec] = useState<number | null>(null);
+  const [recMsg, setRecMsg] = useState('');
+  const recordTest = () => {
+    setRecMsg('');
+    let left = 20;
+    setRec(left);
+    const id = window.setInterval(async () => {
+      left--;
+      setRec(left);
+      if (left <= 0) {
+        clearInterval(id);
+        setRec(null);
+        const file = await captureDiagnostic(22, { kind: 'test-guide' });
+        if (!file) return setRecMsg('Impossible de récupérer l’enregistrement.');
+        setRecMsg(`Fichier prêt : ${file.name}`);
+        await shareOrDownload(file);
+      }
+    }, 1000);
+  };
   const start = async () => {
     micInput.setSensitivity(s.micSensitivity);
     await micInput.start(s.micDevice);
@@ -169,6 +189,27 @@ export function MicStage({ onDone, onBack }: { onDone?: () => void; onBack?: () 
           <p className="muted" style={{ fontSize: 13 }}>
             Des notes apparaissent alors que tu ne joues pas ? Baisse la sensibilité. Des notes manquent ? Monte-la, ou rapproche l’appareil du piano.
           </p>
+          {isIOS && (
+            <p style={{ fontSize: 13, background: 'var(--bg2)', padding: 10, borderRadius: 10 }}>
+              📱 Sur iPhone : ouvre le Centre de contrôle pendant que le micro est actif, touche « Mode micro » et choisis <b>Standard</b> (l’« Isolation vocale » efface le son du piano). Évite aussi d’avoir des écouteurs Bluetooth connectés.
+            </p>
+          )}
+          <div style={{ borderTop: '1px solid var(--line)', paddingTop: 12, marginTop: 6 }}>
+            <b style={{ fontSize: 14 }}>La reconnaissance se trompe ?</b>
+            <p className="muted" style={{ fontSize: 13, margin: '4px 0 8px' }}>
+              Enregistre un test de 20 s : joue lentement do ré mi fa sol fa mi ré do, puis quelques accords. Tu obtiens un fichier à m’envoyer pour régler la reconnaissance sur ton piano.
+            </p>
+            <button className="btn small" disabled={rec !== null} onClick={recordTest}>
+              {rec !== null ? `Joue… ${rec} s` : '⏺ Enregistrer un test (20 s)'}
+            </button>
+            {recMsg && <div className="muted" style={{ fontSize: 12, marginTop: 6 }}>{recMsg}</div>}
+            <div className="muted" style={{ fontSize: 11, marginTop: 8 }}>
+              {an.usedRate ? `${an.usedRate} Hz` : ''}
+              {an.measuredRate ? ` · mesuré ${an.measuredRate} Hz` : ''}
+              {micInput.diag ? ` · capture ${micInput.diag.path}` : ''}
+              {an.gaps ? ` · coupures ${an.gaps}` : ''}
+            </div>
+          </div>
         </>
       )}
       {(onBack || onDone) && (

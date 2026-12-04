@@ -1,4 +1,5 @@
 import * as Tone from 'tone';
+import { sharedAudioContext } from './context';
 
 /** Piano échantillonné (Salamander Grand Piano, licence libre) + métronome. */
 class PianoSound {
@@ -13,6 +14,7 @@ class PianoSound {
   private held = new Set<number>();
 
   async start() {
+    sharedAudioContext();
     await Tone.start();
     if (!this.loading) this.loading = this.load();
     return this.loading;

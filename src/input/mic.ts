@@ -1,4 +1,5 @@
 import { inputBus } from './bus';
+import { sharedAudioContext } from '../audio/context';
 import type { NoteEventOut } from './transcriber';
 
 export type MicStatus = 'off' | 'starting' | 'on' | 'denied' | 'unsupported' | 'error';
@@ -9,6 +10,33 @@ export interface MicAnalysis {
   tuning: number;
   confidence: number;
   active: number[];
+  measuredRate?: number;
+  usedRate?: number;
+  gaps?: number;
+}
+
+export interface MicDiag {
+  ua: string;
+  ios: boolean;
+  path: 'worklet' | 'script';
+  contextRate: number;
+  trackSettings: Record<string, unknown>;
+}
+
+/** iPhone / iPad (y compris iPadOS qui se présente comme un Mac) */
+export const isIOS =
+  typeof navigator !== 'undefined' &&
+  (/iPhone|iPad|iPod/i.test(navigator.userAgent) || (navigator.userAgent.includes('Macintosh') && navigator.maxTouchPoints > 1));
+
+export interface MicDump {
+  samples: Float32Array;
+  rate: number;
+  events: { type: string; midi: number; time: number; prob?: number }[];
+  lastEndMs: number;
+  measuredRate: number;
+  usedRate: number;
+  gaps: number;
+  diag: MicDiag | null;
 }
 
 type Listener = (s: MicStatus) => void;
@@ -44,6 +72,8 @@ class PianoCapture extends AudioWorkletProcessor {
 registerProcessor('piano-capture', PianoCapture);
 `;
 
+const workletLoaded = new WeakSet<BaseAudioContext>();
+
 /**
  * Micro → AudioWorklet → Worker (reconnaissance des notes) → bus d'entrées.
  */
@@ -61,6 +91,8 @@ class MicInput {
   sensitivity = 0.6;
   deviceId: string | null = null;
   analysis: MicAnalysis = { level: 0, tuning: 0, confidence: 0, active: [] };
+  diag: MicDiag | null = null;
+  private dumpResolve: ((d: MicDump) => void) | null = null;
 
   get level() {
     return this.analysis.level;
@@ -122,7 +154,10 @@ class MicInput {
           channelCount: 1,
         },
       });
-      const ctx = new AudioContext({ latencyHint: 'interactive' });
+      const track = this.stream.getAudioTracks()[0];
+      const settings = (track?.getSettings?.() ?? {}) as MediaTrackSettings & Record<string, unknown>;
+      // contexte partagé avec le son de l'app (un seul contexte : plus fiable sur iPhone)
+      const ctx = sharedAudioContext();
       this.ctx = ctx;
       if (ctx.state === 'suspended') await ctx.resume();
       const src = ctx.createMediaStreamSource(this.stream);
@@ -133,10 +168,17 @@ class MicInput {
       sink.gain.value = 0;
       sink.connect(ctx.destination);
 
-      if (ctx.audioWorklet && typeof AudioWorkletNode !== 'undefined') {
-        const url = URL.createObjectURL(new Blob([WORKLET], { type: 'application/javascript' }));
-        await ctx.audioWorklet.addModule(url);
-        URL.revokeObjectURL(url);
+      // L'enregistrement par AudioWorklet perd des échantillons sur certains iPhone (bug WebKit) :
+      // on y utilise le ScriptProcessor, plus ancien mais fiable.
+      const forceScript = typeof location !== 'undefined' && location.search.includes('capture=script');
+      const useWorklet = !isIOS && !forceScript && !!ctx.audioWorklet && typeof AudioWorkletNode !== 'undefined';
+      if (useWorklet) {
+        if (!workletLoaded.has(ctx)) {
+          const url = URL.createObjectURL(new Blob([WORKLET], { type: 'application/javascript' }));
+          await ctx.audioWorklet.addModule(url);
+          URL.revokeObjectURL(url);
+          workletLoaded.add(ctx);
+        }
         const node = new AudioWorkletNode(ctx, 'piano-capture', { numberOfInputs: 1, numberOfOutputs: 1, channelCount: 1 });
         const ch = new MessageChannel();
         node.port.postMessage({ port: ch.port1 }, [ch.port1]);
@@ -145,18 +187,28 @@ class MicInput {
         node.connect(sink);
         this.nodes = [src, node, sink];
       } else {
-        // anciens navigateurs : ScriptProcessor sur le thread principal, analyse toujours dans le worker
         const sp = ctx.createScriptProcessor(2048, 1, 1);
         worker.postMessage({ type: 'init', sampleRate: ctx.sampleRate, sensitivity: this.sensitivity });
+        let t = -1;
         sp.onaudioprocess = (ev) => {
           const data = new Float32Array(ev.inputBuffer.getChannelData(0));
-          const endMs = (ev.playbackTime + (data.length - 1) / ctx.sampleRate) * 1000;
-          worker.postMessage({ type: 'audio', samples: data, endMs }, [data.buffer]);
+          // horloge continue basée sur le nombre d'échantillons (playbackTime n'est pas fiable partout)
+          const now = ctx.currentTime * 1000;
+          const step = (data.length / ctx.sampleRate) * 1000;
+          t = t < 0 || Math.abs(now - (t + step)) > 250 ? now : t + step;
+          worker.postMessage({ type: 'audio', samples: data, endMs: t }, [data.buffer]);
         };
         src.connect(sp);
         sp.connect(sink);
         this.nodes = [src, sp, sink];
       }
+      this.diag = {
+        ua: navigator.userAgent,
+        ios: isIOS,
+        path: useWorklet ? 'worklet' : 'script',
+        contextRate: ctx.sampleRate,
+        trackSettings: { ...settings },
+      };
       worker.postMessage({ type: 'expected', notes: this.expected });
       this.set('on');
     } catch (err) {
@@ -178,8 +230,20 @@ class MicInput {
         inputBus.emit({ type: e.type, midi: e.midi, velocity: e.velocity, source: 'mic', time });
       }
     } else if (m.type === 'status') {
-      this.analysis = { level: m.level ?? 0, tuning: m.tuning ?? 0, confidence: m.confidence ?? 0, active: m.active ?? [] };
+      this.analysis = {
+        level: m.level ?? 0,
+        tuning: m.tuning ?? 0,
+        confidence: m.confidence ?? 0,
+        active: m.active ?? [],
+        measuredRate: m.measuredRate,
+        usedRate: m.usedRate,
+        gaps: m.gaps,
+      };
       this.analysisListeners.forEach((l) => l(this.analysis));
+    } else if (m.type === 'dump' && this.dumpResolve) {
+      const d = m as unknown as MicDump;
+      this.dumpResolve({ ...d, diag: this.diag });
+      this.dumpResolve = null;
     }
   }
 
@@ -192,7 +256,6 @@ class MicInput {
     this.nodes = [];
     this.stream?.getTracks().forEach((t) => t.stop());
     this.stream = null;
-    this.ctx?.close().catch(() => {});
     this.ctx = null;
     inputBus.releaseAll('mic');
     this.analysis = { level: 0, tuning: 0, confidence: 0, active: [] };
@@ -210,9 +273,25 @@ class MicInput {
     this.worker?.postMessage({ type: 'expected', notes });
   }
 
-  /** Les notes jouées par l'app pendant `ms` ne doivent pas être comptées comme jouées par l'élève. */
+  /** Les notes jouées par l'app pendant `ms` (et leurs harmoniques) ne doivent pas être comptées comme jouées par l'élève. */
   suppress(midi: number, ms: number) {
-    this.suppressed.set(midi, performance.now() + ms);
+    const until = performance.now() + ms;
+    for (const d of [0, 12, 19, 24, -12]) this.suppressed.set(midi + d, Math.max(this.suppressed.get(midi + d) ?? 0, until));
+  }
+
+  /** Récupère les dernières secondes d'audio brut reçues par l'analyse (diagnostic). */
+  dump(seconds = 30): Promise<MicDump | null> {
+    if (!this.worker) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      this.dumpResolve = resolve;
+      this.worker!.postMessage({ type: 'dump', seconds });
+      setTimeout(() => {
+        if (this.dumpResolve === resolve) {
+          this.dumpResolve = null;
+          resolve(null);
+        }
+      }, 3000);
+    });
   }
 }
 
